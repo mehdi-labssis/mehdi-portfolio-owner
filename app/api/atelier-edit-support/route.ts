@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
-const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024;
+const MAX_ATTACHMENT_SIZE = 2 * 1024 * 1024;
 
 function clean(value: FormDataEntryValue | null) {
   return typeof value === "string" ? value.trim() : "";
@@ -19,11 +19,67 @@ function escapeHtml(value: string) {
 
 export async function POST(request: Request) {
   try {
+    const contentLength = Number(
+      request.headers.get("content-length") || "0"
+    );
+
+    if (contentLength > 3 * 1024 * 1024) {
+      return NextResponse.json(
+        { message: "Request is too large." },
+        { status: 413 }
+      );
+    }
+
     const form = await request.formData();
 
     // Simple bot trap.
     if (clean(form.get("website"))) {
       return NextResponse.json({ ok: true });
+    }
+
+
+    const secret = process.env.TURNSTILE_SECRET_KEY;
+    const token = clean(form.get("cf-turnstile-response"));
+
+    if (!secret) {
+      return NextResponse.json(
+        { message: "Support security is unavailable." },
+        { status: 503 }
+      );
+    }
+
+    if (!token || token.length > 2048) {
+      return NextResponse.json(
+        { message: "Please complete the security check." },
+        { status: 400 }
+      );
+    }
+
+    const verification = await fetch(
+      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+      {
+        method: "POST",
+        body: new URLSearchParams({
+          secret,
+          response: token,
+        }),
+        signal: AbortSignal.timeout(10000),
+        cache: "no-store",
+      }
+    );
+
+    const result = await verification.json();
+
+    if (
+      !verification.ok ||
+      result.success !== true ||
+      result.action !== "atelier_support" ||
+      !["mehdilabssis.com", "www.mehdilabssis.com"].includes(result.hostname)
+    ) {
+      return NextResponse.json(
+        { message: "Security verification failed. Please try again." },
+        { status: 403 }
+      );
     }
 
     const name = clean(form.get("name"));
@@ -48,7 +104,7 @@ export async function POST(request: Request) {
     }
 
     const resendApiKey = process.env.RESEND_API_KEY;
-    const supportEmail = "mehdilabssis@gmail.com";
+    const supportEmail = process.env.ATELIER_EDIT_SUPPORT_EMAIL;
     const fromEmail =
       process.env.ATELIER_EDIT_SUPPORT_FROM || process.env.LOOK_JOURNAL_SUPPORT_FROM ||
       "Atelier Edit Support <onboarding@resend.dev>";
@@ -69,7 +125,7 @@ export async function POST(request: Request) {
     if (attachment instanceof File && attachment.size > 0) {
       if (attachment.size > MAX_ATTACHMENT_SIZE) {
         return NextResponse.json(
-          { message: "Attachment must be 5 MB or smaller." },
+          { message: "Attachment must be 2 MB or smaller." },
           { status: 400 }
         );
       }
